@@ -14,7 +14,7 @@ Weitere Unraid-Pakete: [haproxy-unraid](https://github.com/SysriX/haproxy_unraid
 | Dienste | alle Adressen als Tabelle (Zugang **nur intern / nur extern / intern + extern**, tls/durch, Anzahl Regeln) und der **Assistent „Neue Adresse“** |
 | Dateien | alle Dateien in `bearbeiten/` mit Editor (Strg+S speichert), neue Listen anlegen |
 | Änderungen | Unterschied zur laufenden Konfiguration, Knöpfe **Prüfen**, **Prüfen und übernehmen**, **Verwerfen**, **Zurück** |
-| Zertifikate | Restlaufzeit aller Zertifikate, `certs.conf`, „Jetzt aus Cert Warden holen“ |
+| Zertifikate | Restlaufzeit aller Zertifikate, `certs.conf`, „Jetzt aus Cert Warden holen“, automatischer Abgleich der `certs.conf` mit Cert Warden |
 | Aussehen | Theme-Auswahl oben rechts: **Konsole** (dunkel, plastisch, Akzent Orange · Grün · Blau – Standard), Dunkel schlicht, Hell, wie das System |
 
 ### Assistent „Neue Adresse“ (Baukasten)
@@ -64,6 +64,24 @@ Braucht haproxy-unraid ab dem Stand mit Zugang `extern` (Image vom 12.11.2026 od
 | MQTT-Intervall | `MQTT_INTERVALL` | nein | Sekunden zwischen zwei Meldungen (Standard 60) |
 | Gerätename | `HA_GERAET` | nein | bei mehreren HAProxy unterschiedlich wählen |
 | Discovery-Präfix | `MQTT_PREFIX` | nein | Standard `homeassistant` |
+| Cert Warden Adresse | `CW_URL` | nein | z. B. `https://certwarden.deinedomain.de` – leer = kein automatischer Abgleich |
+| Cert Warden Benutzer / Passwort | `CW_USER`, `CW_PASS` | nein | Anmeldung an Cert Warden (wie in dessen Oberfläche) |
+| Abgleich-Intervall | `CW_SYNC_INTERVAL` | nein | Sekunden zwischen zwei Abgleichen (Standard 900, `0` = nur per Knopf) |
+| Ausnahmen | `CW_EXCLUDE` | nein | Zertifikatsnamen, die nicht übernommen werden, mit Komma getrennt (z. B. `serverdefault`) |
+| Cert Warden ohne Prüfung | `CW_INSECURE` | nein | `1` = TLS-Zertifikat von Cert Warden nicht prüfen (nur übergangsweise, z. B. Zugriff per IP) |
+
+## Zertifikate automatisch aus Cert Warden (optional)
+
+Ohne Abgleich trägst du je Zertifikat eine Zeile `<name> <zertifikat-api-key>.<schluessel-api-key>` in `certs.conf` ein.
+Mit `CW_URL`, `CW_USER` und `CW_PASS` erledigt haproxy-ui das selbst:
+
+- meldet sich alle 15 Minuten (und per Knopf **Mit Cert Warden abgleichen**) bei Cert Warden an und liest alle Zertifikate samt API-Key des Zertifikats und seines privaten Schlüssels
+- schreibt sie in den Block `# >>> cert-warden … # <<< cert-warden` in `certs.conf` – neue Zertifikate kommen dazu, gelöschte fallen weg
+- stößt danach sofort **Zertifikate holen** im HAProxy-Container an
+- übersprungen werden: Zertifikate vom Staging-Server, Schlüssel mit abgeschaltetem API-Key, Namen aus `CW_EXCLUDE`
+- **von Hand** geschriebene Zeilen außerhalb des Blocks bleiben und haben Vorrang; eine Handzeile, die genau Cert Warden entspricht, wandert in den Block
+
+Neues Zertifikat = in Cert Warden anlegen und ausstellen, fertig. Den Namen dann nur noch in `dienste.map` (Modus `tls`) eintragen.
 
 ## Home Assistant (optional)
 

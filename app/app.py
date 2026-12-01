@@ -515,11 +515,174 @@ def zertifikate():
     return out
 
 
+# ------------------------------------------------------------------ Cert Warden sync (certs.conf)
+# Optional: haproxy-ui logs in to Cert Warden, reads every certificate with its API key and the
+# API key of its private key, and maintains an automatic block in certs.conf. Lines outside the
+# block are written by hand and take precedence (same name = the automatic entry is skipped).
+CW_URL = os.environ.get("CW_URL", "").rstrip("/")           # e.g. https://<IP_CertWarden>:4055
+CW_USER = os.environ.get("CW_USER", "")
+CW_PASS = os.environ.get("CW_PASS", "")
+CW_INSECURE = os.environ.get("CW_INSECURE", "") == "1"      # 1 = do not verify Cert Warden's TLS certificate
+CW_SYNC_INTERVAL = int(os.environ.get("CW_SYNC_INTERVAL", "900") or 0)   # seconds, 0 = only via button
+CW_EXCLUDE = {x.strip().lower() for x in os.environ.get("CW_EXCLUDE", "").split(",") if x.strip()}
+CW_BLOCK_START = "# >>> cert-warden (automatisch – Abgleich mit Cert Warden, nicht von Hand ändern)"
+CW_BLOCK_END = "# <<< cert-warden"
+CW_NAME_OK = re.compile(r"^[A-Za-z0-9._-]+$")
+CW_STATUS = {"active": bool(CW_URL and CW_USER and CW_PASS), "last": None, "error": None,
+             "count": 0, "skipped": [], "changed": False}
+CW_LOCK = threading.Lock()
+
+
+def _cw_request(path, token=None, data=None):
+    req = urllib.request.Request(CW_URL + "/certwarden/api/v1" + path,
+                                 data=json.dumps(data).encode() if data is not None else None,
+                                 method="POST" if data is not None else "GET")
+    req.add_header("Accept", "application/json")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", token)
+    ctx = None
+    if CW_URL.startswith("https") and CW_INSECURE:
+        import ssl
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+            return json.loads(r.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode("utf-8")).get("message") or e.reason
+        except Exception:  # noqa: BLE001
+            msg = e.reason
+        raise RuntimeError(f"Cert Warden {path}: {e.code} {msg}") from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Cert Warden nicht erreichbar ({CW_URL}): {e.reason}") from None
+
+
+def cw_fetch_entries():
+    """Returns ({name: 'certkey.keykey'}, [skipped reasons]) for all usable certificates."""
+    login = _cw_request("/app/auth/login", data={"username": CW_USER, "password": CW_PASS})
+    token = ((login.get("authorization") or {}).get("access_token")) or ""
+    if not token:
+        raise RuntimeError("Anmeldung bei Cert Warden fehlgeschlagen (kein access_token)")
+    certs, offset = [], 0
+    while True:
+        page = _cw_request(f"/certificates?limit=1000&offset={offset}", token)
+        rows = page.get("certificates") or []
+        certs += rows
+        offset += len(rows)
+        if not rows or offset >= int(page.get("total_records") or 0):
+            break
+    entries, skipped, key_cache = {}, [], {}
+    for c in certs:
+        name = str(c.get("name") or "")
+        if not CW_NAME_OK.match(name):
+            skipped.append(f"{name or '?'}: Name mit Sonderzeichen")
+            continue
+        if name.lower() in CW_EXCLUDE:
+            skipped.append(f"{name}: in CW_EXCLUDE")
+            continue
+        if (((c.get("acme_account") or {}).get("acme_server") or {}).get("is_staging")):
+            skipped.append(f"{name}: Staging-Server (nicht vertrauenswürdig)")
+            continue
+        detail = _cw_request(f"/certificates/{c['id']}", token).get("certificate") or {}
+        cert_key = detail.get("api_key") or ""
+        key_id = ((detail.get("private_key") or c.get("private_key") or {}).get("id"))
+        if not cert_key or key_id is None:
+            skipped.append(f"{name}: kein API-Key oder kein privater Schlüssel")
+            continue
+        if key_id not in key_cache:
+            key_cache[key_id] = _cw_request(f"/privatekeys/{key_id}", token).get("private_key") or {}
+        key = key_cache[key_id]
+        if key.get("api_key_disabled") or not key.get("api_key"):
+            skipped.append(f"{name}: API-Key des Schlüssels „{key.get('name', key_id)}“ ist abgeschaltet")
+            continue
+        entries[name] = f"{cert_key}.{key['api_key']}"
+    try:
+        _cw_request("/app/auth/logout", token, data={})
+    except Exception:  # noqa: BLE001 – the session simply expires otherwise
+        pass
+    return entries, skipped
+
+
+def cw_merge(text, entries):
+    """Builds the new certs.conf: hand-written lines stay, the automatic block is rewritten.
+    A hand-written line identical to Cert Warden's entry moves into the block."""
+    manual, inside = [], False
+    for line in text.replace("\r\n", "\n").split("\n"):
+        s = line.strip()
+        if s == CW_BLOCK_START or s.startswith("# >>> cert-warden"):
+            inside = True
+            continue
+        if s == CW_BLOCK_END:
+            inside = False
+            continue
+        if not inside:
+            manual.append(line)
+    hand = {}
+    keep = []
+    for line in manual:
+        p = line.split()
+        if p and not p[0].startswith("#") and len(p) >= 2:
+            if entries.get(p[0]) == p[1]:
+                continue                 # identical to Cert Warden → maintained automatically from now on
+            hand[p[0]] = p[1]
+        keep.append(line)
+    while keep and not keep[-1].strip():
+        keep.pop()
+    auto = {n: v for n, v in entries.items() if n not in hand}
+    width = max([len(n) for n in auto] + [14])
+    block = [CW_BLOCK_START] + [f"{n.ljust(width)} {v}" for n, v in sorted(auto.items(), key=lambda x: x[0].lower())] \
+        + [CW_BLOCK_END]
+    return "\n".join(keep + ([""] if keep else []) + block) + "\n", len(auto)
+
+
+def cw_sync(trigger_fetch=True):
+    """Syncs certs.conf with Cert Warden. Returns CW_STATUS."""
+    if not CW_STATUS["active"]:
+        raise ValueError("Cert-Warden-Abgleich ist nicht eingerichtet (CW_URL, CW_USER, CW_PASS)")
+    with CW_LOCK:
+        try:
+            entries, skipped = cw_fetch_entries()
+            p = os.path.join(D, "certs.conf")
+            old = lesen(p)
+            new, count = cw_merge(old, entries)
+            changed = new != old.replace("\r\n", "\n")
+            if changed:
+                schreiben(p, new)
+                log(f"certs.conf aus Cert Warden abgeglichen: {count} automatisch")
+            CW_STATUS.update(last=datetime.now(timezone.utc).isoformat(timespec="seconds"), error=None,
+                             count=count, skipped=skipped, changed=changed)
+        except Exception as e:  # noqa: BLE001
+            CW_STATUS.update(last=datetime.now(timezone.utc).isoformat(timespec="seconds"), error=str(e),
+                             changed=False)
+            log("Cert-Warden-Abgleich:", e)
+            return CW_STATUS
+    if changed and trigger_fetch:
+        for _ in range(20):                  # a running job (e.g. Übernehmen) must finish first
+            try:
+                auftrag_stellen("zertifikate")
+                break
+            except ValueError:
+                time.sleep(15)
+    return CW_STATUS
+
+
+def cw_loop():
+    time.sleep(20)
+    while True:
+        cw_sync()
+        time.sleep(max(CW_SYNC_INTERVAL, 60))
+
+
 def zustand():
     s = stats()
     return {
         "stats": s, "zertifikate": zertifikate(), "auftrag": auftrag_ergebnis(),
         "offen": bool(unterschiede()), "mqtt": MQTT_STATUS, "hap_url": HAP_URL,
+        "cw": {**CW_STATUS, "url": CW_URL, "interval": CW_SYNC_INTERVAL},
     }
 
 
@@ -769,6 +932,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.antwort(200, {"ok": True})
             if u.path == "/api/auftrag":
                 return self.antwort(200, {"id": auftrag_stellen(str(d.get("aktion", "")))})
+            if u.path == "/api/cw-sync":
+                return self.antwort(200, cw_sync())
             if u.path == "/api/baukasten/vorschau":
                 return self.antwort(200, bk_vorschau(d.get("eintrag") or {}, d.get("alt_name"), d.get("benutzerlisten")))
             if u.path == "/api/baukasten/speichern":
@@ -794,6 +959,9 @@ def main():
     if MQTT_HOST:
         threading.Thread(target=mqtt_schleife, daemon=True).start()
         log(f"MQTT an {MQTT_HOST}:{MQTT_PORT} alle {MQTT_INTERVALL}s")
+    if CW_STATUS["active"] and CW_SYNC_INTERVAL > 0:
+        threading.Thread(target=cw_loop, daemon=True).start()
+        log(f"Cert-Warden-Abgleich mit {CW_URL} alle {CW_SYNC_INTERVAL}s")
     log(f"Weboberfläche auf Port {PORT}, Konfiguration {D}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 

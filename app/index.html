@@ -257,8 +257,11 @@ document.addEventListener("DOMContentLoaded",()=>document.querySelectorAll(".the
       <div class="tab-wrap"><table id="t-zert"></table></div>
     </div>
     <div class="karte">
-      <h2>Zuordnung (certs.conf)</h2>
-      <p class="leise" style="margin-top:-6px">Je Zeile: <code>&lt;name-in-cert-warden&gt; &lt;zertifikat-api-key&gt;.&lt;schluessel-api-key&gt;</code>. Wird sofort wirksam beim nächsten Abruf.</p>
+      <div class="leiste"><h2 style="margin:0">Zuordnung (certs.conf)</h2>
+        <span class="rechts"><button class="k" id="b-cwsync" onclick="cwSync()">Mit Cert Warden abgleichen</button></span></div>
+      <p class="leise" id="cw-status" style="margin:6px 0"></p>
+      <p class="leise" style="margin-top:-2px">Je Zeile: <code>&lt;name-in-cert-warden&gt; &lt;zertifikat-api-key&gt;.&lt;schluessel-api-key&gt;</code>. Wird sofort wirksam beim nächsten Abruf.
+        Mit eingerichtetem Abgleich (<code>CW_URL</code>, <code>CW_USER</code>, <code>CW_PASS</code>) pflegt haproxy-ui den Block <code># &gt;&gt;&gt; cert-warden</code> selbst – neue Zertifikate kommen automatisch dazu. Zeilen außerhalb des Blocks bleiben und haben Vorrang.</p>
       <textarea id="certsconf" spellcheck="false" style="min-height:160px"></textarea>
       <div class="leiste" style="margin-top:8px"><button class="k p" onclick="certsSpeichern()">Speichern</button></div>
     </div>
@@ -313,8 +316,11 @@ async function laden() {
   } catch (e) { if (e.message !== 'nicht angemeldet') hinweis(e.message, 'bad'); }
 }
 
+let letzterZustand = null;
 async function zustandLaden() {
   const z = await api('/api/zustand');
+  letzterZustand = z;
+  cwStatusZeigen(z.cw);
   $('#offen').classList.toggle('versteckt', !z.offen);
   const w = $('#waechter');
   w.className = 'marke ' + (z.auftrag.waechter ? 'ok' : 'bad');
@@ -814,6 +820,31 @@ async function dateiSpeichern() {
 async function neueListe() {
   const n = prompt('Name der neuen Liste (z. B. erlaubt.lst):'); if (!n) return;
   try { const j = await api('/api/neue-liste', {name: n}); await dateienLaden(); dateiOeffnen(j.pfad); } catch (e) { hinweis(e.message, 'bad'); }
+}
+function cwStatusZeigen(cw) {
+  const el = $('#cw-status'), b = $('#b-cwsync');
+  if (!el || !cw) return;
+  b.disabled = !cw.active;
+  if (!cw.active) { el.textContent = 'Abgleich mit Cert Warden nicht eingerichtet (CW_URL, CW_USER, CW_PASS in der Unraid-Vorlage).'; return; }
+  const wann = cw.last ? new Date(cw.last).toLocaleString('de-DE') : 'noch nicht';
+  const takt = cw.interval > 0 ? `alle ${Math.round(cw.interval / 60)} min` : 'nur per Knopf';
+  let t = `Abgleich mit ${cw.url} (${takt}) – zuletzt: ${wann}`;
+  t += cw.error ? ` – Fehler: ${cw.error}` : ` – ${cw.count} Zertifikat(e) automatisch`;
+  if (cw.skipped && cw.skipped.length) t += ` – übersprungen: ${cw.skipped.join('; ')}`;
+  el.textContent = t;
+  el.className = 'leise';
+  el.style.color = cw.error ? 'var(--bad)' : '';
+}
+async function cwSync() {
+  const b = $('#b-cwsync'); b.disabled = true;
+  try {
+    const cw = await api('/api/cw-sync', {});
+    cwStatusZeigen({...cw, url: (letzterZustand && letzterZustand.cw || {}).url, interval: (letzterZustand && letzterZustand.cw || {}).interval});
+    if (cw.error) hinweis(cw.error, 'bad');
+    else hinweis(cw.changed ? 'certs.conf aktualisiert – Zertifikate werden geholt' : 'Keine Änderung', cw.changed ? 'warn' : 'ok');
+    $('#certsconf').value = (await api('/api/datei?pfad=certs.conf')).text;
+  } catch (e) { hinweis(e.message, 'bad'); }
+  finally { b.disabled = false; }
 }
 async function certsSpeichern() {
   try { await api('/api/datei', {pfad: 'certs.conf', text: $('#certsconf').value}); hinweis('certs.conf gespeichert'); } catch (e) { hinweis(e.message, 'bad'); }

@@ -19,7 +19,7 @@ Wichtig: Denselben appdata-Ordner wie bei haproxy-unraid einbinden.</Overview>
   <ExtraSearchTerms>haproxy web ui gui dashboard config editor statistics home assistant mqtt</ExtraSearchTerms>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/SysriX/haproxy-ui_unraid/main/templates/haproxy-ui.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/SysriX/haproxy-ui_unraid/main/icon.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/SysriX/haproxy-ui_unraid/main/icon.png</Icon>
   <ExtraParams>--hostname haproxy-ui --log-opt max-size=10m --log-opt max-file=3</ExtraParams>
   <PostArgs/>
   <Requires>haproxy-unraid (gleicher appdata-Ordner). Für Home Assistant: MQTT-Broker (z. B. Mosquitto) mit MQTT-Integration in Home Assistant.</Requires>
@@ -35,5 +35,11 @@ Wichtig: Denselben appdata-Ordner wie bei haproxy-unraid einbinden.</Overview>
   <Config Name="MQTT-Intervall" Target="MQTT_INTERVALL" Default="60" Mode="" Description="Sekunden zwischen zwei Meldungen an Home Assistant." Type="Variable" Display="advanced" Required="false" Mask="false">60</Config>
   <Config Name="Gerätename in Home Assistant" Target="HA_GERAET" Default="haproxy" Mode="" Description="Name des Geräts in Home Assistant (bei mehreren HAProxy unterschiedlich wählen)." Type="Variable" Display="advanced" Required="false" Mask="false">haproxy</Config>
   <Config Name="Discovery-Präfix" Target="MQTT_PREFIX" Default="homeassistant" Mode="" Description="MQTT-Discovery-Präfix von Home Assistant." Type="Variable" Display="advanced" Required="false" Mask="false">homeassistant</Config>
+  <Config Name="Cert Warden Adresse" Target="CW_URL" Default="" Mode="" Description="Optional: Adresse von Cert Warden, z. B. https://certwarden.deinedomain.de. Dann trägt haproxy-ui alle Zertifikate samt API-Keys automatisch in certs.conf ein. Leer = certs.conf von Hand." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="Cert Warden Benutzer" Target="CW_USER" Default="admin" Mode="" Description="Benutzer für die Anmeldung an Cert Warden." Type="Variable" Display="always" Required="false" Mask="false">admin</Config>
+  <Config Name="Cert Warden Passwort" Target="CW_PASS" Default="" Mode="" Description="Passwort für die Anmeldung an Cert Warden." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Cert Warden Abgleich-Intervall" Target="CW_SYNC_INTERVAL" Default="900" Mode="" Description="Sekunden zwischen zwei Abgleichen mit Cert Warden (0 = nur per Knopf)." Type="Variable" Display="advanced" Required="false" Mask="false">900</Config>
+  <Config Name="Cert Warden Ausnahmen" Target="CW_EXCLUDE" Default="" Mode="" Description="Zertifikatsnamen, die nicht in certs.conf übernommen werden, mit Komma getrennt (z. B. serverdefault)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Cert Warden ohne Prüfung" Target="CW_INSECURE" Default="0" Mode="" Description="1 = TLS-Zertifikat von Cert Warden nicht prüfen (nur übergangsweise, z. B. bei Zugriff per IP)." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
   <Config Name="Zeitzone" Target="TZ" Default="Europe/Berlin" Mode="" Description="Zeitzone für Logs." Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Berlin</Config>
 </Container>
