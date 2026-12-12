@@ -133,6 +133,23 @@ button.k.p{color:var(--auf-akzent)}
 [data-stil=konsole] ::-webkit-scrollbar{width:10px;height:10px}
 [data-stil=konsole] ::-webkit-scrollbar-thumb{background:#2b2d32;border-radius:8px;border:2px solid #111215}
 .theme-wahl{font-size:12.5px;padding:4px 8px}
+/* Übersicht: Typ-Marken und Aufbau */
+.typ{display:inline-block;padding:1px 8px;border-radius:6px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;vertical-align:1px;border:1px solid currentColor;background:color-mix(in srgb,currentColor 12%,transparent)}
+.t-fe{color:#4dc3ff}.t-ad{color:#c792ea}.t-be{color:#ff8c1a}.t-sv{color:#3ddc84}.t-re{color:#ff6b6b}.t-bed{color:#e3c26a}
+[data-theme=hell] .t-fe{color:#0b72b5}[data-theme=hell] .t-ad{color:#8a3fc2}[data-theme=hell] .t-be{color:#c25e00}[data-theme=hell] .t-sv{color:#12805c}[data-theme=hell] .t-re{color:#c4321c}[data-theme=hell] .t-bed{color:#8a6a00}
+.fluss{display:flex;align-items:stretch;gap:6px;flex-wrap:wrap}
+.fluss .st{flex:1;min-width:120px;border:1px solid var(--rand);border-radius:9px;padding:8px 10px;background:var(--code)}
+.fluss .st .n{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums}
+.fluss .st .b{color:var(--leise);font-size:12px}
+.fluss .pf{align-self:center;color:var(--leise);font-size:18px}
+.sv{display:inline-flex;align-items:center;gap:2px;margin:2px 6px 2px 0;padding:2px 8px;border-radius:999px;background:var(--code);font:12.5px ui-monospace,Consolas,monospace;white-space:nowrap}
+.chipz{display:inline-block;margin:2px 4px 2px 0;padding:1px 8px;border-radius:999px;background:var(--code);font-size:12.5px;white-space:nowrap}
+td .sub{display:block;color:var(--leise);font-size:12px;margin-top:2px}
+code.b{font:12px ui-monospace,Consolas,monospace;background:var(--code);padding:1px 6px;border-radius:5px;word-break:break-word}
+.fe-regeln{margin-bottom:10px}
+.fe-regeln > summary{color:var(--text)}
+.fe-regeln table td{font-size:13px}
+.fe-regeln h3{font-size:12px;color:var(--leise);margin:12px 0 4px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
 #anmelden-theme{position:fixed;top:12px;right:14px;z-index:20}
 </style>
 <meta name="color-scheme" content="dark light">
@@ -180,8 +197,13 @@ document.addEventListener("DOMContentLoaded",()=>document.querySelectorAll(".the
   <!-- Übersicht -->
   <section id="s-uebersicht">
     <div class="kacheln" id="kacheln"></div>
-    <div class="karte"><h2>Eingänge (Frontends)</h2><div class="tab-wrap"><table id="t-fe"></table></div></div>
-    <div class="karte"><h2>Ziele (Backends und Server)</h2><div class="tab-wrap"><table id="t-be"></table></div></div>
+    <div class="karte"><h2>Aufbau</h2><div class="fluss" id="fluss"></div>
+      <p class="leise" id="aufbau-quelle" style="margin:8px 0 0;font-size:12.5px"></p></div>
+    <div class="karte"><h2><span class="typ t-fe">Frontend</span> Eingänge – wo HAProxy annimmt</h2><div class="tab-wrap"><table id="t-fe"></table></div></div>
+    <div class="karte"><h2><span class="typ t-be">Backend</span> Ziele – wohin weitergeleitet wird, mit den echten Servern</h2><div class="tab-wrap"><table id="t-be"></table></div></div>
+    <div class="karte"><h2><span class="typ t-ad">Adresse</span> Adressen und ihre Regeln</h2><div class="tab-wrap"><table id="t-ad"></table></div></div>
+    <div class="karte"><h2><span class="typ t-re">Regel</span> Schutzregeln und <span class="typ t-bed">Bedingung</span> Bedingungen je Eingang</h2><div id="regeln-fe"></div></div>
+    <div class="karte"><details id="intern-details"><summary><b>Interne Hilfs-Einträge</b> – Zähler-Tabellen und Übergaben, keine eigenen Ziele</summary><div class="tab-wrap"><table id="t-intern"></table></div></details></div>
   </section>
 
   <!-- Dienste -->
@@ -330,26 +352,125 @@ async function zustandLaden() {
   const zl = z.stats.zeilen;
   const fe = zl.filter(r => r.typ === 'frontend'), be = zl.filter(r => r.typ !== 'frontend');
   const sum = k => fe.reduce((a, r) => a + r[k], 0);
-  const unten = be.filter(r => r.typ === 'server' && statusKlasse(r.status) === 'bad').length;
+  const keinZiel = n => /^st_/.test(n) || INTERN_BE.includes(n);
+  const echte = be.filter(r => r.typ === 'server' && !keinZiel(r.proxy));
+  const unten = echte.filter(r => statusKlasse(r.status) === 'bad').length;
   const bald = z.zertifikate.filter(c => c.tage !== null && c.tage !== undefined && c.tage < 14 && !c.datei.startsWith('000-')).length;
   $('#kacheln').innerHTML = [
     ['Zustand', z.stats.fehler ? 'nicht erreichbar' : 'läuft', z.stats.fehler ? 'bad' : 'ok', z.stats.fehler || z.hap_url],
     ['Sitzungen jetzt', sum('scur'), '', 'über alle Eingänge'],
     ['Anfragen / s', sum('rate'), '', 'neue Verbindungen pro Sekunde'],
-    ['Server down', unten, unten ? 'bad' : 'ok', 'von ' + be.filter(r => r.typ === 'server').length],
+    ['Server down', unten, unten ? 'bad' : 'ok', 'von ' + echte.length + ' echten Servern'],
     ['Zertifikate < 14 Tage', bald, bald ? 'warn' : 'ok', z.zertifikate.length + ' in certs/'],
     ['Home Assistant', z.mqtt.aktiv ? (z.mqtt.verbunden ? 'MQTT verbunden' : 'MQTT getrennt') : 'aus', z.mqtt.aktiv ? (z.mqtt.verbunden ? 'ok' : 'bad') : '', z.mqtt.fehler || ''],
   ].map(([l, w, k, t]) => `<div class="kachel ${k}" title="${esc(t)}"><div class="l">${k?'<span class="punkt"></span>':''}${esc(l)}</div><div class="w">${esc(w)}</div><div class="l">${esc(t)}</div></div>`).join('');
-  const knopf = (n, t) => `<button class="k" style="padding:2px 9px;font-size:12.5px" title="${t==='frontend'?'in haproxy.cfg ansehen/ändern':'bearbeiten (Assistent oder Editor)'}" onclick="oeffneProxy('${esc(n)}','${t}')">${t==='frontend'?'Ansehen':'Bearbeiten'}</button>`;
-  $('#t-fe').innerHTML = '<tr><th>Name</th><th>Status</th><th class="z">Sitzungen</th><th class="z">max</th><th class="z">gesamt</th><th class="z">Rate</th><th class="z">abgelehnt</th><th class="z">ein</th><th class="z">aus</th><th></th></tr>' +
-    fe.map(r => `<tr><td>${esc(r.proxy)}</td><td class="${statusKlasse(r.status)}"><span class="punkt"></span>${esc(r.status)}</td><td class="z">${r.scur}</td><td class="z">${r.smax}</td><td class="z">${r.stot}</td><td class="z">${r.rate}</td><td class="z">${r.ereq}</td><td class="z">${groesse(r.bin)}</td><td class="z">${groesse(r.bout)}</td><td class="z">${knopf(r.proxy, 'frontend')}</td></tr>`).join('');
-  $('#t-be').innerHTML = '<tr><th>Backend</th><th>Server</th><th>Status</th><th>Prüfung</th><th class="z">Sitzungen</th><th class="z">gesamt</th><th class="z">5xx</th><th class="z">Verb.-Fehler</th><th class="z">seit</th><th></th></tr>' +
-    be.map(r => `<tr><td>${r.typ==='backend'?'<b>'+esc(r.proxy)+'</b>':'<span class="leise">'+esc(r.proxy)+'</span>'}</td><td>${r.typ==='backend'?'<span class="leise">gesamt</span>':esc(r.name)}</td><td class="${statusKlasse(r.status)}"><span class="punkt"></span>${esc(r.status)}</td><td class="leise">${esc(r.check)}</td><td class="z">${r.scur}</td><td class="z">${r.stot}</td><td class="z">${r.hrsp_5xx}</td><td class="z">${r.econ}</td><td class="z">${dauer(r.lastchg)}</td><td class="z">${r.typ==='backend' && !/^st_/.test(r.proxy) ? knopf(r.proxy, 'backend') : ''}</td></tr>`).join('');
+  zeichneAufbau(z.aufbau || {frontends: [], backends: [], adressen: []}, zl);
   $('#t-zert').innerHTML = '<tr><th>Datei</th><th>Name (CN)</th><th>weitere Namen</th><th>gültig bis</th><th class="z">Tage</th></tr>' +
     z.zertifikate.map(c => { const k = c.tage == null ? 'bad' : c.tage < 7 ? 'bad' : c.tage < 21 ? 'warn' : 'ok';
       return `<tr><td>${esc(c.datei)}</td><td>${esc(c.cn||c.fehler)}</td><td class="leise">${esc((c.namen||[]).join(', '))}</td><td>${c.ende?new Date(c.ende).toLocaleString('de-DE'):'–'}</td><td class="z ${k}"><span class="punkt"></span>${c.tage ?? '–'}</td></tr>`; }).join('');
 }
-const dauer = s => !s ? '' : s < 3600 ? Math.round(s/60)+' min' : s < 172800 ? Math.round(s/3600)+' h' : Math.round(s/86400)+' d';
+// ---------------------------------------------------------------- Übersicht: Aufbau
+const INTERN_BE = ['be_tls_ende', 'be_certwarden_http01'];
+const HERKUNFT = {assistent: ['Assistent', 'ok', 'vom Assistenten verwaltet'], hand: ['von Hand', 'warn', 'von Hand in dienste.cfg geschrieben'],
+  system: ['System', '', 'Teil der Grundkonfiguration (haproxy.cfg)'], 'dienste.cfg': ['dienste.cfg', '', '']};
+const GRUND = {kein_tls: 'kein TLS', kein_name: 'kein Name (SNI)', unbekannter_name: 'unbekannte Adresse', nur_intern: 'nur intern erlaubt',
+  nur_extern: 'nur extern erlaubt', sperrliste: 'auf der Sperrliste', auto_sperre: 'automatisch gesperrt', zu_viele_verbindungen: 'zu viele Verbindungen',
+  zu_viele_anfragen: 'zu viele Anfragen', zu_viele_fehler: 'zu viele Fehler', scanner: 'Scanner-Pfad'};
+const knopfKl = (n, t) => `<button class="k" style="padding:2px 9px;font-size:12.5px" title="${t==='frontend'?'in haproxy.cfg ansehen/ändern':'bearbeiten (Assistent oder Editor)'}" onclick="oeffneProxy('${esc(n)}','${t}')">${t==='frontend'?'Ansehen':'Bearbeiten'}</button>`;
+const lesbar = b => esc(b).replace(/(^|\s)!(?=[\w{])/g, '$1¬');
+const ohneVorrang = b => (b || '').replace(/^!hat_grund\s*/, '');
+const aktionText = a => a.replace(/^deny deny_status (\d+)$/, 'ablehnen ($1)').replace(/^deny$/, 'ablehnen (403)').replace(/^reject$/, 'Verbindung schließen')
+  .replace(/^redirect scheme https code (\d+)$/, 'auf https umleiten ($1)').replace(/^use-service prometheus-exporter$/, 'Prometheus-Werte ausgeben');
+function zeichneAufbau(a, zl) {
+  const st = {}; zl.forEach(r => st[r.proxy + '|' + (r.typ === 'frontend' ? 'FRONTEND' : r.typ === 'backend' ? 'BACKEND' : r.name)] = r);
+  // Backends aus Konfiguration + Statistik zusammenführen (falls aktiv/ fehlt oder abweicht)
+  const be = (a.backends || []).slice();
+  zl.filter(r => r.typ === 'backend' && !be.some(b => b.name === r.proxy)).forEach(r => be.push({name: r.proxy, rolle: /^st_/.test(r.proxy) ? 'tabelle' : INTERN_BE.includes(r.proxy) ? 'intern' : 'dienst',
+    herkunft: '', server: zl.filter(s => s.typ === 'server' && s.proxy === r.proxy).map(s => ({name: s.name, adresse: ''})), adressen: [], frontends: [], beschreibung: ''}));
+  const fe = (a.frontends || []).slice();
+  zl.filter(r => r.typ === 'frontend' && !fe.some(f => f.name === r.proxy)).forEach(r => fe.push({name: r.proxy, binds: [], acls: [], regeln: [], ziele: [], beschreibung: '', mode: ''}));
+  const dienstBe = be.filter(b => b.rolle === 'dienst'), internBe = be.filter(b => b.rolle !== 'dienst');
+  const server = dienstBe.flatMap(b => b.server.map(s => ({...s, be: b.name})));
+  const regelnAnz = fe.reduce((n, f) => n + f.regeln.filter(r => ['sperrgrund', 'aktion'].includes(r.art)).length, 0) + (a.adressen || []).reduce((n, d) => n + d.regeln.length, 0);
+  const bedAnz = fe.reduce((n, f) => n + f.acls.length, 0);
+  const stufe = (typ, kl, n, b) => `<div class="st"><span class="typ ${kl}">${typ}</span><div class="n">${n}</div><div class="b">${b}</div></div>`;
+  $('#fluss').innerHTML = stufe('Frontend', 't-fe', fe.length, 'Eingänge (Ports)') + '<span class="pf">→</span>' +
+    stufe('Adresse', 't-ad', (a.adressen || []).length, 'Namen in dienste.map') + '<span class="pf">→</span>' +
+    stufe('Backend', 't-be', dienstBe.length, 'Ziele (Server-Gruppen)') + '<span class="pf">→</span>' +
+    stufe('Server', 't-sv', server.length, 'echte Geräte im Netz') + '<span class="pf" style="opacity:0">·</span>' +
+    stufe('Regel', 't-re', regelnAnz, 'Sperrgründe, Aktionen, Adress-Regeln') + stufe('Bedingung', 't-bed', bedAnz, 'benannte ACLs');
+  $('#aufbau-quelle').textContent = a.fehler ? 'Konfiguration konnte nicht gelesen werden: ' + a.fehler
+    : `Aufbau aus der ${a.quelle === 'aktiv' ? 'aktiven' : 'bearbeiteten (noch nicht aktiven)'} Konfiguration, Zahlen live aus HAProxy.`;
+
+  // Frontends
+  $('#t-fe').innerHTML = '<tr><th>Eingang</th><th>lauscht auf</th><th>Status</th><th class="z">Sitzungen</th><th class="z">Rate</th><th class="z">abgelehnt</th><th class="z">ein / aus</th><th>Regeln · Bedingungen</th><th>leitet weiter an</th><th></th></tr>' +
+    fe.map(f => { const r = st[f.name + '|FRONTEND'] || {};
+      const intern = f.binds.length && f.binds.every(b => /^127\.|^localhost|^\[::1\]/.test(b.adresse));
+      const binds = f.binds.map(b => `<span class="chipz">${esc(b.adresse)}${b.flags.includes('ssl') ? ' · TLS' : ''}</span>`).join('') + (intern ? '<span class="marke">nur intern</span>' : '');
+      const nReg = f.regeln.filter(x => ['sperrgrund', 'aktion'].includes(x.art)).length;
+      const ziele = f.ziele.map(z => z.dynamisch ? '<span class="chipz" title="' + esc(z.backend) + '">je Adresse (dienste.map)</span>' : `<span class="chipz">${esc(z.backend)}${z.standard ? ' <span class="leise">(sonst)</span>' : ''}</span>`).join('') || '<span class="leise">–</span>';
+      return `<tr><td><b>${esc(f.name)}</b> <span class="leise">${esc(f.mode)}</span>${f.beschreibung ? `<span class="sub">${esc(f.beschreibung)}</span>` : ''}</td><td>${binds || '–'}</td>
+        <td class="${statusKlasse(r.status || '')}"><span class="punkt"></span>${esc(r.status || '–')}</td><td class="z">${r.scur ?? ''}</td><td class="z">${r.rate ?? ''}</td><td class="z">${r.ereq ?? ''}</td>
+        <td class="z">${r.bin !== undefined ? groesse(r.bin) + ' / ' + groesse(r.bout) : ''}</td>
+        <td>${nReg || f.acls.length ? `<a href="#" onclick="regelnZeigen('${esc(f.name)}');return false">${nReg} Regeln · ${f.acls.length} Bed.</a>` : '<span class="leise">–</span>'}</td><td>${ziele}</td><td class="z">${knopfKl(f.name, 'frontend')}</td></tr>`; }).join('');
+
+  // Backends mit echten Servern – eine Zeile je Backend
+  $('#t-be').innerHTML = '<tr><th>Backend</th><th>genutzt von</th><th>echte Server</th><th>Status</th><th class="z">Sitzungen</th><th class="z">gesamt</th><th class="z">5xx</th><th class="z">Verb.-Fehler</th><th></th></tr>' +
+    (dienstBe.length ? '' : '<tr><td colspan="9" class="leise">Keine Backends.</td></tr>') +
+    dienstBe.map(b => { const r = st[b.name + '|BACKEND'] || {}; const h = HERKUNFT[b.herkunft];
+      const sv = b.server.map(s => { const x = st[b.name + '|' + s.name] || {};
+        const tip = [s.name, x.status, x.check && 'Prüfung ' + x.check, x.scur !== undefined && x.scur + ' Sitzungen', x.lastchg && 'seit ' + dauer(x.lastchg), s.backup && 'Reserve'].filter(Boolean).join(' · ');
+        return `<span class="sv ${statusKlasse(x.status || '')}" title="${esc(tip)}"><span class="punkt"></span>${s.ssl ? 'https://' : ''}${esc(s.adresse || s.name)}${s.backup ? ' <span class="leise">(Reserve)</span>' : ''}</span>`; }).join('') || '<span class="leise">kein Server</span>';
+      const von = [...b.adressen.map(n => `<span class="chipz">${esc(n)}</span>`), ...b.frontends.map(n => `<span class="chipz leise">${esc(n)}</span>`)].join('') || '<span class="leise">–</span>';
+      return `<tr><td><b>${esc(b.name)}</b> ${h ? `<span class="marke ${h[1]}" title="${esc(h[2])}">${h[0]}</span>` : ''} <span class="leise">${esc(b.mode || '')}</span>${b.beschreibung ? `<span class="sub">${esc(b.beschreibung)}</span>` : ''}</td>
+        <td>${von}</td><td>${sv}</td><td class="${statusKlasse(r.status || '')}"><span class="punkt"></span>${esc(r.status || '–')}</td>
+        <td class="z">${r.scur ?? ''}</td><td class="z">${r.stot ?? ''}</td><td class="z">${r.hrsp_5xx ?? ''}</td><td class="z">${r.econ ?? ''}</td><td class="z">${knopfKl(b.name, 'backend')}</td></tr>`; }).join('');
+
+  // Adressen
+  const ad = a.adressen || [];
+  $('#t-ad').innerHTML = '<tr><th>Adresse</th><th>Zugang</th><th>Verschlüsselung</th><th>Anmeldung</th><th>→ Backend</th><th>eigene Regeln</th><th></th></tr>' +
+    (ad.length ? '' : '<tr><td colspan="7" class="leise">Keine Adressen in dienste.map.</td></tr>') +
+    ad.map(d => `<tr><td><b>${esc(d.name)}</b>${d.notiz ? `<span class="sub">${esc(d.notiz)}</span>` : ''}</td><td>${esc(ZUGANG[d.zugang] || d.zugang)}</td>
+      <td>${d.modus === 'tls' ? 'HAProxy entschlüsselt' : 'durchgereicht'}</td><td>${d.anmeldung ? esc(d.anmeldung) : '<span class="leise">–</span>'}</td>
+      <td><span class="chipz">${esc(d.backend)}</span>${d.eingang ? `<span class="sub">über ${esc(d.eingang)}</span>` : ''}</td>
+      <td>${d.regeln.length ? d.regeln.map(r => `<div${r.aktiv ? '' : ' class="leise"'}>${esc(r.text)}${r.aktiv ? '' : ' <span class="marke">aus</span>'}</div>`).join('') : '<span class="leise">–</span>'}</td>
+      <td class="z"><button class="k" style="padding:2px 9px;font-size:12.5px" onclick="assistentOeffnen('${esc(d.name)}')">Bearbeiten</button></td></tr>`).join('');
+
+  // Regeln und Bedingungen je Frontend
+  const offen = new Set([...document.querySelectorAll('#regeln-fe details[open]')].map(d => d.dataset.fe));
+  $('#regeln-fe').innerHTML = fe.filter(f => f.regeln.length || f.acls.length).map(f => {
+    const g = k => f.regeln.filter(r => r.art === k);
+    const ui = r => r.ui ? ' <span class="marke ok" title="vom Assistenten erzeugt">Assistent</span>' : '';
+    const tab = (titel, zeilen, kopf) => zeilen.length ? `<h3>${titel}</h3><table><tr>${kopf.map(k => `<th>${k}</th>`).join('')}</tr>${zeilen.join('')}</table>` : '';
+    const sperr = g('sperrgrund').map(r => `<tr><td style="width:220px"><b>${esc(GRUND[r.text] || r.text)}</b> <span class="leise">${esc(r.text)}</span>${ui(r)}</td><td><code class="b">${lesbar(ohneVorrang(r.bed)) || 'immer'}</code></td></tr>`);
+    const akt = g('aktion').map(r => `<tr><td style="width:220px">${esc(aktionText(r.text))}${ui(r)}</td><td><code class="b">${lesbar(r.bed) || 'immer'}</code></td></tr>`);
+    const hdr = [...g('header'), ...g('zaehler'), ...g('sonst')].map(r => `<tr><td style="width:220px">${esc(r.text)}${ui(r)}</td><td><code class="b">${lesbar(r.bed) || 'immer'}</code></td></tr>`);
+    const weiter = f.ziele.map(z => `<tr><td style="width:220px">${z.dynamisch ? 'Backend je Adresse' : esc(z.backend)}${z.standard ? ' <span class="leise">(sonst)</span>' : ''}</td><td><code class="b">${lesbar(z.bed) || (z.standard ? 'wenn nichts anderes passt' : 'immer')}</code></td></tr>`);
+    const acl = f.acls.map(x => `<tr><td style="width:220px"><b>${esc(x.name)}</b>${ui(x)}</td><td><code class="b">${esc(x.bed)}</code></td></tr>`);
+    const hilfe = g('hilfe');
+    return `<details class="fe-regeln" data-fe="${esc(f.name)}" ${offen.has(f.name) ? 'open' : ''}><summary><span class="typ t-fe">Frontend</span> <b>${esc(f.name)}</b> – ${g('sperrgrund').length} Sperrgründe · ${g('aktion').length} Aktionen · ${f.acls.length} Bedingungen</summary>
+      ${f.beschreibung ? `<p class="leise" style="margin:0 0 6px">${esc(f.beschreibung)}</p>` : ''}
+      ${tab('<span class="typ t-re">Regel</span> Sperrgründe – geprüft in dieser Reihenfolge, der erste Treffer zählt', sperr, ['Grund', 'wenn'])}
+      ${tab('<span class="typ t-re">Regel</span> Aktionen', akt, ['Aktion', 'wenn'])}
+      ${tab('Header und Zähler', hdr, ['Schritt', 'wenn'])}
+      ${tab('<span class="typ t-be">Backend</span> Weiterleitung', weiter, ['an', 'wenn'])}
+      ${tab('<span class="typ t-bed">Bedingung</span> Benannte Bedingungen (ACLs)', acl, ['Name', 'trifft zu, wenn'])}
+      ${hilfe.length ? `<details><summary>${hilfe.length} Hilfsschritte (Werte merken für Log und Prüfungen)</summary><table>${hilfe.map(r => `<tr><td><code class="b">${esc(r.text)}</code></td><td><code class="b">${lesbar(r.bed) || 'immer'}</code></td></tr>`).join('')}</table></details>` : ''}
+      <p class="leise" style="font-size:12px;margin:6px 0 0">¬ = nicht. <code class="b">intern</code> = Quelle aus intern-netze.lst.</p></details>`; }).join('') || '<p class="leise">Keine Regeln gefunden.</p>';
+
+  // Interne Hilfs-Einträge
+  $('#t-intern').innerHTML = '<tr><th>Name</th><th>Art</th><th>Inhalt</th><th>Status</th></tr>' +
+    internBe.map(b => { const r = st[b.name + '|BACKEND'] || {};
+      return `<tr><td><b>${esc(b.name)}</b>${b.beschreibung ? `<span class="sub">${esc(b.beschreibung)}</span>` : ''}</td><td>${b.rolle === 'tabelle' ? 'Zähler-Tabelle' : 'Übergabe / System'}</td>
+        <td>${b.tabelle ? `<code class="b">${esc(b.tabelle)}</code>` : b.server.map(s => `<span class="chipz">${esc(s.adresse || s.name)}</span>`).join('')}</td>
+        <td class="${statusKlasse(r.status || '')}"><span class="punkt"></span>${esc(r.status || '–')}</td></tr>`; }).join('');
+  $('#intern-details').querySelector('summary').innerHTML = `<b>Interne Hilfs-Einträge (${internBe.length})</b> – Zähler-Tabellen und Übergaben, keine eigenen Ziele`;
+}
+function regelnZeigen(name) {
+  const d = document.querySelector(`#regeln-fe details[data-fe="${CSS.escape(name)}"]`);
+  if (d) { d.open = true; d.scrollIntoView({behavior: 'smooth', block: 'start'}); }
+}
+const dauer = s => !s ? '' :s < 3600 ? Math.round(s/60)+' min' : s < 172800 ? Math.round(s/3600)+' h' : Math.round(s/86400)+' d';
 
 function zeigeAuftrag(a) {
   const e = a.ergebnis;

@@ -489,6 +489,159 @@ def stats():
     return {"fehler": None, "zeilen": [r for r in zeilen if r["typ"] != "listener"]}
 
 
+# ------------------------------------------------------------------ Aufbau (Struktur der Konfiguration für die Übersicht)
+ABSCHNITTE = ("global", "defaults", "frontend", "backend", "listen", "userlist", "resolvers", "peers",
+              "cache", "program", "http-errors", "ring", "mailers")
+RE_REGEL = re.compile(r"^(tcp-request\s+\S+|http-request|http-response|tcp-response\s+\S+)\s+(.*)$")
+
+
+def _bedingung(rest):
+    """'aktion … if|unless bed' -> (aktion, bedingung)"""
+    m = re.search(r"\s(if|unless)\s+(.*)$", rest)
+    if not m:
+        return rest.strip(), ""
+    return rest[:m.start()].strip(), ("" if m.group(1) == "if" else "NICHT ") + m.group(2).strip()
+
+
+def _regel_art(aktion):
+    """Einordnung einer tcp-/http-request-Zeile für die Oberfläche."""
+    m = re.match(r"set-var\((\w+)\.(\w+)\)\s+(.*)", aktion)
+    if m:
+        var, wert = m.group(2), m.group(3)
+        w = re.match(r"str\((\w+)\)", wert)
+        if var == "grund" and w:
+            return "sperrgrund", w.group(1)
+        return "hilfe", f"{var} = {wert}"
+    if re.match(r"(reject|deny|silent-drop|tarpit)\b", aktion):
+        return "aktion", aktion
+    if re.match(r"(redirect|use-service|return|auth)\b", aktion):
+        return "aktion", aktion
+    if re.match(r"(set|add|del|replace)-(header|path|uri|query)\b", aktion):
+        return "header", aktion
+    if re.match(r"(track-sc|sc-inc|sc-set|inspect-delay)", aktion):
+        return "zaehler", aktion
+    return "sonst", aktion
+
+
+def cfg_aufbau(texte):
+    """Liest Frontends und Backends aus haproxy.cfg + dienste.cfg (Reihenfolge wie in den Dateien)."""
+    fe, be = [], []
+    for datei, text in texte:
+        akt, kommentar, im_ui = None, [], False
+        for roh in text.splitlines():
+            s = roh.strip()
+            if s.startswith(bk.M_ANF):
+                im_ui = True
+                continue
+            if s.startswith(bk.M_END):
+                im_ui = False
+                continue
+            if not s:
+                kommentar = []
+                continue
+            if s.startswith("#"):
+                t = s.lstrip("#").strip().strip("-=_ ").strip()
+                if t and not re.fullmatch(r"[-=_ ]+", t) and roh[:1] == "#":
+                    kommentar.append(t)
+                continue
+            w = s.split()
+            if roh[:1] not in " \t" and w[0] in ABSCHNITTE:
+                if w[0] in ("frontend", "backend", "listen") and len(w) > 1:
+                    akt = {"name": w[1], "art": w[0], "datei": datei, "beschreibung": kommentar[0] if kommentar else "",
+                           "mode": "tcp", "binds": [], "acls": [], "regeln": [], "ziele": [], "server": [],
+                           "tabelle": "", "von_ui": im_ui}
+                    (fe if w[0] == "frontend" else be).append(akt)
+                    if w[0] == "listen":
+                        fe.append(akt)
+                else:
+                    akt = None
+                kommentar = []
+                continue
+            kommentar = []
+            if not akt:
+                continue
+            s = re.sub(r"\s+#.*$", "", s)
+            w = s.split()
+            if w[0] == "mode" and len(w) > 1:
+                akt["mode"] = w[1]
+            elif w[0] == "bind" and len(w) > 1:
+                flags = [f for f in ("ssl", "accept-proxy") if f in w[2:]]
+                akt["binds"].append({"adresse": w[1], "flags": flags})
+            elif w[0] == "acl" and len(w) > 2:
+                akt["acls"].append({"name": w[1], "bed": " ".join(w[2:]), "ui": im_ui})
+            elif w[0] in ("use_backend", "default_backend") and len(w) > 1:
+                ziel = w[1]
+                _, bed = _bedingung(" ".join(w[1:]))
+                akt["ziele"].append({"backend": ziel, "bed": bed if w[0] == "use_backend" else "",
+                                     "standard": w[0] == "default_backend",
+                                     "dynamisch": ziel.startswith("%[")})
+            elif w[0] == "server" and len(w) > 2:
+                akt["server"].append({"name": w[1], "adresse": w[2].strip('"'),
+                                      "check": "check" in w[3:], "ssl": "ssl" in w[3:], "backup": "backup" in w[3:]})
+            elif w[0] == "stick-table":
+                akt["tabelle"] = " ".join(w[1:])
+            elif w[0] == "tcp-request" and len(w) > 2 and w[1] == "inspect-delay":
+                akt["regeln"].append({"ebene": "tcp-request", "art": "hilfe", "text": f"bis zu {w[2]} auf Daten warten",
+                                      "bed": "", "ui": im_ui})
+            elif w[0] == "stats" and len(w) > 1 and w[1] == "enable":
+                akt["regeln"].append({"ebene": "stats", "art": "aktion", "text": "Statistik-Seite", "bed": "", "ui": im_ui})
+            else:
+                m = RE_REGEL.match(s)
+                if m:
+                    aktion, bed = _bedingung(m.group(2))
+                    art, text = _regel_art(aktion)
+                    akt["regeln"].append({"ebene": m.group(1).split()[0], "art": art, "text": text,
+                                          "bed": bed, "ui": im_ui})
+    return fe, be
+
+
+def aufbau():
+    """Struktur für die Übersicht: Frontends, Adressen, Backends mit echten Servern, Regeln."""
+    basis = AKTIV if os.path.exists(os.path.join(AKTIV, "haproxy.cfg")) else BEARB
+    texte = [(rel, lesen(os.path.join(basis, rel))) for rel in ("haproxy.cfg", "dienste.cfg")]
+    fe, be = cfg_aufbau(texte)
+    daten = bk_laden()
+    hand = set(von_hand_backends())
+    zeilen = dienste_lesen(lesen(os.path.join(basis, MAP_REL)))
+    adressen = []
+    nutzer = {}
+    for z in zeilen:
+        d = daten["dienste"].get(z["name"], {})
+        ziel = d.get("ziel") or z["backend"]
+        a = d.get("anmeldung") or {}
+        adressen.append({
+            "name": z["name"], "backend": ziel, "eingang": z["backend"] if ziel != z["backend"] else "",
+            "zugang": z["zugang"], "modus": z["modus"], "notiz": z.get("notiz", ""),
+            "anmeldung": bk.anmeldung_text(a) if a.get("art", "keine") != "keine" else "",
+            "regeln": [{"text": bk.regel_text(r), "aktiv": r.get("aktiv", True) is not False}
+                       for r in d.get("regeln", [])],
+        })
+        for n in {ziel, z["backend"]}:
+            nutzer.setdefault(n, []).append(z["name"])
+        for r in d.get("regeln", []):
+            if r.get("aktion") == "backend" and r.get("ziel"):
+                nutzer.setdefault(r["ziel"], []).append(z["name"] + " (Regel)")
+    fe_ziele = {}
+    for f in fe:
+        for zz in f["ziele"]:
+            if not zz["dynamisch"]:
+                fe_ziele.setdefault(zz["backend"], []).append(f["name"])
+    for b in be:
+        n = b["name"]
+        if b["tabelle"] and not b["server"]:
+            b["rolle"] = "tabelle"
+        elif n in INTERN_BE:
+            b["rolle"] = "intern"
+        else:
+            b["rolle"] = "dienst"
+        b["herkunft"] = ("assistent" if n in daten["backends"] else "hand" if n in hand
+                         else "system" if b["datei"] == "haproxy.cfg" else "dienste.cfg")
+        b["adressen"] = sorted(set(nutzer.get(n, [])))
+        b["frontends"] = fe_ziele.get(n, [])
+    return {"quelle": "aktiv" if basis == AKTIV else "bearbeiten", "frontends": fe, "backends": be,
+            "adressen": adressen}
+
+
 def zertifikate():
     out = []
     cdir = os.path.join(D, "certs")
@@ -677,10 +830,18 @@ def cw_loop():
         time.sleep(max(CW_SYNC_INTERVAL, 60))
 
 
+def _aufbau_sicher():
+    try:
+        return aufbau()
+    except Exception as e:  # noqa: BLE001 – Übersicht soll auch bei kaputter Datei laden
+        log("aufbau:", e)
+        return {"fehler": str(e), "frontends": [], "backends": [], "adressen": []}
+
+
 def zustand():
     s = stats()
     return {
-        "stats": s, "zertifikate": zertifikate(), "auftrag": auftrag_ergebnis(),
+        "stats": s, "zertifikate": zertifikate(), "auftrag": auftrag_ergebnis(), "aufbau": _aufbau_sicher(),
         "offen": bool(unterschiede()), "mqtt": MQTT_STATUS, "hap_url": HAP_URL,
         "cw": {**CW_STATUS, "url": CW_URL, "interval": CW_SYNC_INTERVAL},
     }
